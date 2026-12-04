@@ -17,6 +17,19 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # If the repo only contains the project as a .zip, unpack it first.
+      - name: Unpack project zip (if needed)
+        run: |
+          if find . -maxdepth 4 \( -name settings.gradle.kts -o -name settings.gradle \) | grep -q .; then
+            echo "Project already unpacked."
+          else
+            z=$(find . -maxdepth 2 -name '*.zip' -not -path './.git/*' | head -n1)
+            if [ -z "$z" ]; then echo "::error::No project files and no .zip found in the repo."; exit 1; fi
+            echo "Unpacking $z"
+            mkdir -p _project
+            unzip -q -o "$z" -d _project
+          fi
+
       # Finds the folder containing settings.gradle(.kts), even if the zip was
       # unpacked into a subfolder of the repo. Prints the repo tree if none is found.
       - name: Locate Gradle project

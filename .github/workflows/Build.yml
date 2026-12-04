@@ -6,7 +6,6 @@ on:
     paths-ignore: [ '**.md' ]
   workflow_dispatch:
 
-# a newer push cancels the older still-running build
 concurrency:
   group: build-${{ github.ref }}
   cancel-in-progress: true
@@ -18,26 +17,40 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # JDK 17 comes from the runner's tool cache (no download)
+      # Finds the folder containing settings.gradle(.kts), even if the zip was
+      # unpacked into a subfolder of the repo. Prints the repo tree if none is found.
+      - name: Locate Gradle project
+        id: locate
+        run: |
+          f=$(find . -maxdepth 4 \( -name settings.gradle.kts -o -name settings.gradle \) -not -path '*/node_modules/*' | head -n1)
+          if [ -z "$f" ]; then
+            echo "::error::No settings.gradle(.kts) found anywhere in the repo. Repo contents:"
+            find . -maxdepth 3 -not -path './.git/*' | sort
+            exit 1
+          fi
+          dir=$(dirname "$f")
+          echo "Gradle project root: $dir"
+          echo "dir=$dir" >> "$GITHUB_OUTPUT"
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
-      # Android SDK 34 + build-tools 34.0.0 are already on ubuntu-latest, so no
-      # sdkmanager install / licence step is needed. setup-gradle installs Gradle 8.7
-      # and caches dependencies, the build cache and the configuration cache between runs.
+      # Installs Gradle 8.7 itself, so no gradlew / gradle-wrapper.jar is required.
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.7'
+          build-root-directory: ${{ steps.locate.outputs.dir }}
           cache-cleanup: on-success
 
       - name: Build debug APK
+        working-directory: ${{ steps.locate.outputs.dir }}
         run: gradle assembleDebug --build-cache --configuration-cache --parallel --console=plain
 
       - uses: actions/upload-artifact@v4
         with:
           name: M3-COMPETITION-Launcher-APK
-          path: app/build/outputs/apk/debug/app-debug.apk
-          compression-level: 0   # an APK is already compressed
+          path: ${{ steps.locate.outputs.dir }}/app/build/outputs/apk/debug/app-debug.apk
+          compression-level: 0
           if-no-files-found: error

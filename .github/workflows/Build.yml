@@ -1,160 +1,43 @@
-
 name: Build M3 COMPETITION APK
 
 on:
   push:
-    branches:
-      - main
-      - master
+    branches: [ main, master ]
+    paths-ignore: [ '**.md' ]
   workflow_dispatch:
 
-permissions:
-  contents: read
+# a newer push cancels the older still-running build
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build:
-    name: Build M3 COMPETITION
     runs-on: ubuntu-latest
-
+    timeout-minutes: 10
     steps:
-      # 1. Download repository
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      # 2. Configure Java
-      - name: Set up JDK 17
-        uses: actions/setup-java@v4
+      # JDK 17 comes from the runner's tool cache (no download)
+      - uses: actions/setup-java@v4
         with:
-          java-version: '17'
           distribution: temurin
+          java-version: '17'
 
-      # 3. Use Android SDK already installed on GitHub runner
-      - name: Configure Android SDK
-        shell: bash
-        run: |
-          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
-
-          if [ ! -d "$SDK_ROOT" ]; then
-            echo "::error::Android SDK directory not found: $SDK_ROOT"
-            exit 1
-          fi
-
-          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
-          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
-          echo "$SDK_ROOT/platform-tools" >> "$GITHUB_PATH"
-          echo "$SDK_ROOT/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
-
-          echo "Android SDK: $SDK_ROOT"
-          ls -la "$SDK_ROOT"
-
-          SDKMANAGER=$(find "$SDK_ROOT/cmdline-tools" \
-            -type f -name sdkmanager -print -quit 2>/dev/null || true)
-
-          if [ -z "$SDKMANAGER" ]; then
-            echo "::error::Android SDK manager was not found."
-            exit 1
-          fi
-
-          yes | "$SDKMANAGER" --licenses || true
-
-          "$SDKMANAGER" --install \
-            "platforms;android-34" \
-            "build-tools;34.0.0"
-
-      # 4. Find extracted project or unzip the project archive
-      - name: Find or Extract Android Project
-        shell: bash
-        run: |
-          PROJECT_DIR=""
-
-          # Option A: project already extracted at repository root
-          if [ -f "settings.gradle.kts" ] &&
-             [ -f "app/src/main/AndroidManifest.xml" ]; then
-
-            PROJECT_DIR="$GITHUB_WORKSPACE"
-            echo "Using extracted repository project."
-
-          else
-
-            # Option B: project is inside the ZIP
-            ZIP_FILE="$GITHUB_WORKSPACE/M3_COMPETITION_ROOT_ZIP.zip"
-
-            if [ ! -f "$ZIP_FILE" ]; then
-              echo "::error::Android project and ZIP archive were not found."
-              exit 1
-            fi
-
-            echo "Extracting M3 COMPETITION ZIP..."
-            mkdir -p "$GITHUB_WORKSPACE/extracted"
-
-            unzip -o "$ZIP_FILE" -d "$GITHUB_WORKSPACE/extracted"
-
-            MANIFEST=$(find "$GITHUB_WORKSPACE/extracted" \
-              -type f \
-              -path "*/app/src/main/AndroidManifest.xml" \
-              -print -quit)
-
-            if [ -z "$MANIFEST" ]; then
-              echo "::error::AndroidManifest.xml was not found inside the ZIP."
-              exit 1
-            fi
-
-            PROJECT_DIR=$(dirname "$(dirname "$(dirname "$(dirname "$MANIFEST")")")")
-
-            echo "Found Android project: $PROJECT_DIR"
-          fi
-
-          # Validate required project files
-          for FILE in \
-            settings.gradle.kts \
-            build.gradle.kts \
-            gradle.properties \
-            app/build.gradle.kts \
-            app/src/main/AndroidManifest.xml
-          do
-            if [ ! -f "$PROJECT_DIR/$FILE" ]; then
-              echo "::error::Missing project file: $FILE"
-              exit 1
-            fi
-          done
-
-          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
-
-          echo "Project structure verified."
-          ls -la "$PROJECT_DIR"
-
-      # 5. Prepare Gradle
-      - name: Prepare Gradle Wrapper
-        shell: bash
-        run: |
-          cd "$PROJECT_DIR"
-
-          if [ ! -f gradlew ] ||
-             [ ! -f gradle/wrapper/gradle-wrapper.jar ]; then
-
-            echo "Generating Gradle 8.7 wrapper..."
-            gradle wrapper --gradle-version 8.7
-          fi
-
-          chmod +x gradlew
-
-          echo "Gradle wrapper ready."
-
-      # 6. Build APK
-      - name: Build M3 COMPETITION Debug APK
-        shell: bash
-        run: |
-          cd "$PROJECT_DIR"
-
-          ./gradlew assembleDebug \
-            --no-daemon \
-            --stacktrace
-
-      # 7. Upload APK
-      - name: Upload M3 COMPETITION APK
-        uses: actions/upload-artifact@v4
+      # Android SDK 34 + build-tools 34.0.0 are already on ubuntu-latest, so no
+      # sdkmanager install / licence step is needed. setup-gradle installs Gradle 8.7
+      # and caches dependencies, the build cache and the configuration cache between runs.
+      - uses: gradle/actions/setup-gradle@v4
         with:
-          name: M3-COMPETITION-GALAXY-A13-APK
-          path: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug/app-debug.apk
+          gradle-version: '8.7'
+          cache-cleanup: on-success
+
+      - name: Build debug APK
+        run: gradle assembleDebug --build-cache --configuration-cache --parallel --console=plain
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: M3-COMPETITION-Launcher-APK
+          path: app/build/outputs/apk/debug/app-debug.apk
+          compression-level: 0   # an APK is already compressed
           if-no-files-found: error
-          retention-days: 14

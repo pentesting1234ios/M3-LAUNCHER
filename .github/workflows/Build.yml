@@ -1,3 +1,4 @@
+
 name: Build IRONCLAD APK
 
 on:
@@ -15,35 +16,29 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Extract project ZIP if present
-        shell: bash
+      - name: Extract IRONCLAD ZIP
         run: |
-          ZIP_FILE=$(find . -maxdepth 2 -type f -iname "*.zip" | head -n 1)
+          ZIP=$(find . -maxdepth 2 -iname "*.zip" -type f | head -n 1)
 
-          if [ -n "$ZIP_FILE" ]; then
-            echo "Extracting: $ZIP_FILE"
-            mkdir -p extracted
-            unzip -q "$ZIP_FILE" -d extracted
+          if [ -z "$ZIP" ]; then
+            echo "ERROR: No project ZIP found"
+            exit 1
           fi
 
-      - name: Locate Android project
-        shell: bash
+          mkdir -p extracted
+          unzip -oq "$ZIP" -d extracted
+
+      - name: Locate project
         run: |
-          PROJECT_DIR="."
+          PROJECT=$(find extracted -name settings.gradle -o -name settings.gradle.kts | head -n 1)
 
-          if [ ! -f "$PROJECT_DIR/settings.gradle" ] && [ ! -f "$PROJECT_DIR/settings.gradle.kts" ]; then
-            FOUND=$(find extracted . -type f \( -name settings.gradle -o -name settings.gradle.kts \) 2>/dev/null | head -n 1)
-
-            if [ -z "$FOUND" ]; then
-              echo "ERROR: Could not find settings.gradle"
-              exit 1
-            fi
-
-            PROJECT_DIR=$(dirname "$FOUND")
+          if [ -z "$PROJECT" ]; then
+            echo "ERROR: Gradle project not found"
+            exit 1
           fi
 
-          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
-          echo "Android project: $PROJECT_DIR"
+          DIR=$(dirname "$PROJECT")
+          echo "PROJECT_DIR=$DIR" >> "$GITHUB_ENV"
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -51,65 +46,91 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Put Android cmdline-tools on PATH
+      - name: Set up Android SDK
         run: |
           SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
-
+          echo "$SDK/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
           echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
 
-          SDKMGR_PATH=$(dirname "$(find "$SDK/cmdline-tools" -maxdepth 3 -name sdkmanager | sort -V | tail -n 1)")
-
-          if [ -z "$SDKMGR_PATH" ] || [ ! -f "$SDKMGR_PATH/sdkmanager" ]; then
-            echo "ERROR: sdkmanager not found"
-            exit 1
-          fi
-
-          echo "$SDKMGR_PATH" >> "$GITHUB_PATH"
-
-      - name: Accept SDK licenses
-        run: yes | sdkmanager --licenses || true
-
       - name: Install Android SDK
         run: |
-          sdkmanager \
-            "platforms;android-35" \
-            "build-tools;35.0.0" \
-            "platform-tools"
+          yes | sdkmanager --licenses || true
+          sdkmanager "platforms;android-35" \
+                     "build-tools;35.0.0" \
+                     "platform-tools"
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Build debug APK
+      - name: Fix Kotlin duplicate dependencies
         shell: bash
+        run: |
+          FILE="$PROJECT_DIR/app/build.gradle"
+
+          if [ ! -f "$FILE" ]; then
+            FILE="$PROJECT_DIR/app/build.gradle.kts"
+          fi
+
+          if [ ! -f "$FILE" ]; then
+            echo "ERROR: App Gradle file not found"
+            exit 1
+          fi
+
+          if [[ "$FILE" == *.kts ]]; then
+            cat >> "$FILE" <<'EOF'
+
+          configurations.configureEach {
+              resolutionStrategy {
+                  force("org.jetbrains.kotlin:kotlin-stdlib:1.8.20")
+                  force("org.jetbrains.kotlin:kotlin-stdlib-jdk7:1.8.20")
+                  force("org.jetbrains.kotlin:kotlin-stdlib-jdk8:1.8.20")
+              }
+          }
+          EOF
+          else
+            cat >> "$FILE" <<'EOF'
+
+          configurations.configureEach {
+              resolutionStrategy {
+                  force 'org.jetbrains.kotlin:kotlin-stdlib:1.8.20'
+                  force 'org.jetbrains.kotlin:kotlin-stdlib-jdk7:1.8.20'
+                  force 'org.jetbrains.kotlin:kotlin-stdlib-jdk8:1.8.20'
+              }
+          }
+          EOF
+          fi
+
+          echo "Kotlin dependency fix applied."
+
+      - name: Build IRONCLAD APK
         run: |
           cd "$PROJECT_DIR"
 
-          if [ -f "./gradlew" ]; then
-            chmod +x ./gradlew
+          if [ -f gradlew ]; then
+            chmod +x gradlew
             ./gradlew assembleDebug --stacktrace
           else
             gradle assembleDebug --stacktrace
           fi
 
-      - name: Verify APK
-        shell: bash
+      - name: Verify and collect APK
         run: |
-          APK=$(find "$PROJECT_DIR/app/build/outputs/apk/debug" -type f -name "*.apk" | head -n 1)
+          APK=$(find "$PROJECT_DIR/app/build/outputs/apk/debug" \
+            -name "*.apk" -type f | head -n 1)
 
           if [ -z "$APK" ]; then
-            echo "ERROR: APK was not generated"
+            echo "ERROR: APK not generated"
             exit 1
           fi
 
-          echo "APK successfully generated: $APK"
           mkdir -p output
-          cp "$APK" output/IRONCLAD-debug.apk
+          cp "$APK" output/IRONCLAD.apk
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: IRONCLAD-APK
-          path: output/IRONCLAD-debug.apk
+          path: output/IRONCLAD.apk
           if-no-files-found: error
           retention-days: 14
